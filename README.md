@@ -68,7 +68,7 @@ jobs:
 | `targets-file` | `.github/publish-targets.json` | Caminho do arquivo de destinos. |
 | `dist-tag` | `latest` | dist-tag do npm. |
 | `runs-on` | `["self-hosted","linux","arm64","finaya-shared"]` | Runner, string ou JSON array. Precisa de `jq`. |
-| `workflow-ref` | `main` | Ref deste repo de onde saem a action e os scripts. Use o mesmo SHA do `uses`. |
+| `workflow-ref` | (obrigatório) | Ref deste repo de onde saem a action e os scripts. Use o mesmo SHA do `uses`: com um branch aqui, o código que publica muda sem o chamador perceber. |
 | `node-version` | `22` | Node usado no publish. |
 | `dry-run` | `false` | `npm publish --dry-run`. |
 
@@ -78,6 +78,9 @@ Como se comporta:
 - **Idempotente.** Versão que já existe no destino é pulada com aviso; reexecutar o run publica só o que faltou.
 - **Registry vem só do destino.** Tarball com `publishConfig.registry` de outro registry é recusado: tire o campo do `package.json` (pode manter `access`).
 - **Resultado.** O job `Resultado da publicação` falha só se um destino `required: true` falhou. O resumo do run mostra uma linha por destino.
+- **Reexecução não move dist-tag.** Versão pulada fica com a dist-tag que já tinha. Para mover, use `npm dist-tag add`.
+- **O arquivo de destinos é código.** Quem o edita escolhe para qual servidor vai o token e, em `token-secret`, qual secret é usado. Proteja-o com CODEOWNERS no repo chamador.
+- **Permissões iguais em todos os destinos.** `permissions` não aceita expressão por destino, então todo job da matriz recebe `packages: write` e `id-token: write`. O token OIDC só é pedido nos destinos `cloudsmith-oidc`.
 
 Variáveis lidas do chamador para `cloudsmith-oidc`: `CLOUDSMITH_ORG` e `CLOUDSMITH_SERVICE_SLUG_PUBLISH`, mais as que a `url` citar (ex.: `CLOUDSMITH_REPO`).
 

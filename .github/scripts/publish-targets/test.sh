@@ -65,6 +65,9 @@ if MODE=publish AUTH=cloudsmith-oidc REGISTRY_URL=https://x CLOUDSMITH_ORG_INPUT
 if MODE=publish AUTH=github-token REGISTRY_URL='https://npm.cloudsmith.io/${CLOUDSMITH_ORG}/x' bash "$auth" validate >/dev/null 2>&1; then die "url com variável pendente aceita"; fi
 MODE=publish AUTH=cloudsmith-oidc REGISTRY_URL=https://x CLOUDSMITH_ORG_INPUT=acme CLOUDSMITH_SLUG_INPUT=ci-publisher bash "$auth" validate
 ok "validate recusa mode, slug, token e url inválidos"
+rm -f "$rc"
+MODE=publish AUTH=token-secret REGISTRY_URL=https://nexus.example.com/repository/npm/ SCOPE='' TOKEN_INPUT="$fake" bash "$auth" write >/dev/null
+eq "$(cat "$rc")" "//nexus.example.com/repository/npm/:_authToken=$fake" "token-secret grava só o token quando não há escopo"
 
 # --- publish (dry-run) ------------------------------------------------------
 # https://127.0.0.1:9 recusa a conexão: o `npm view` falha rápido e o dry-run não envia nada.
@@ -82,5 +85,13 @@ case "$out" in *"publicados=1 pulados=0 falhas=0"*) ok "contagem do dry-run" ;; 
 
 if out="$(run pinned)"; then die "tarball com publishConfig.registry de outro registry foi aceito"; fi
 case "$out" in *"fixa publishConfig.registry"*) ok "tarball preso a outro registry é recusado" ;; *) die "erro inesperado: $out" ;; esac
+
+# Versão que já existe: um `npm` falso responde ao view com a versão e falha se o publish for chamado.
+mkdir -p "$tmp/stub"
+# shellcheck disable=SC2016 # o $1 é do script gerado
+printf '#!/usr/bin/env bash\ncase "$1" in view) echo 1.2.3 ;; *) echo "publish não devia rodar"; exit 1 ;; esac\n' > "$tmp/stub/npm"
+chmod +x "$tmp/stub/npm"
+out="$(PATH="$tmp/stub:$PATH" run free)" || die "versão existente derrubou o publish: $out"
+case "$out" in *"já existe em teste; pulando"*"publicados=0 pulados=1 falhas=0"*) ok "versão que já existe é pulada com aviso, sem publicar" ;; *) die "skip errado: $out" ;; esac
 
 echo "tudo certo"

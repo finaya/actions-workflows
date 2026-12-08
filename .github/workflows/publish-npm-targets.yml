@@ -29,8 +29,7 @@ on:
       workflow-ref:
         description: 'Ref deste repo de onde saem a action registry-auth e os scripts. Passe o mesmo SHA usado depois do @ no `uses`.'
         type: string
-        required: false
-        default: main
+        required: true
       node-version:
         description: 'Versão do Node usada para publicar.'
         type: string
