@@ -1,0 +1,167 @@
+name: Publish npm targets
+
+# Publica os mesmos .tgz (gerados uma vez pelo chamador) em cada destino npm de um arquivo
+# de destinos. Um job por destino: destino `required: false` que falha não derruba os outros.
+# Uso e formato do arquivo: README.md, seção "Publicação por lista de destinos".
+
+on:
+  workflow_call:
+    inputs:
+      targets-file:
+        description: 'Caminho, no repo chamador, do arquivo de destinos.'
+        type: string
+        required: false
+        default: .github/publish-targets.json
+      artifact-name:
+        description: 'Nome do artifact (actions/upload-artifact) com os .tgz já empacotados.'
+        type: string
+        required: true
+      dist-tag:
+        description: 'dist-tag do npm (latest, next...).'
+        type: string
+        required: false
+        default: latest
+      runs-on:
+        description: 'Runner: string ou JSON array.'
+        type: string
+        required: false
+        default: '["self-hosted","linux","arm64","finaya-shared"]'
+      workflow-ref:
+        description: 'Ref deste repo de onde saem a action registry-auth e os scripts. Passe o mesmo SHA usado depois do @ no `uses`.'
+        type: string
+        required: false
+        default: main
+      node-version:
+        description: 'Versão do Node usada para publicar.'
+        type: string
+        required: false
+        default: '22'
+      dry-run:
+        description: 'true = npm publish --dry-run (nada é enviado).'
+        type: boolean
+        required: false
+        default: false
+
+permissions: {}
+
+jobs:
+  prepare:
+    name: Lê os destinos
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+    outputs:
+      targets: ${{ steps.resolve.outputs.targets }}
+    steps:
+      - name: Checkout do arquivo de destinos (repo chamador)
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ${{ inputs.targets-file }}
+          sparse-checkout-cone-mode: false
+      # ponytail: `uses:` não aceita expressão, então a action e os scripts deste repo vêm por
+      # checkout no ref recebido. Trocar por job.workflow_sha quando o actionlint e os runners o conhecerem.
+      - name: Checkout dos scripts de publicação
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: finaya/actions-workflows
+          ref: ${{ inputs.workflow-ref }}
+          path: .actions-workflows
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Monta a matriz
+        id: resolve
+        env:
+          TARGETS_FILE: ${{ inputs.targets-file }}
+          VARS_JSON: ${{ toJSON(vars) }}
+        run: |
+          targets="$(bash .actions-workflows/.github/scripts/publish-targets/resolve-targets.sh "$TARGETS_FILE" npm)"
+          [ "$(jq length <<<"$targets")" -gt 0 ] || { echo "::error::nenhum destino npm em $TARGETS_FILE"; exit 1; }
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          jq -r '.[] | "- \(.name): \(.url) (auth \(.auth.type), \(if .required then "obrigatório" else "opcional" end))"' <<<"$targets"
+
+  publish:
+    name: Publica em ${{ matrix.target.name }}
+    needs: prepare
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    # Destino opcional (required: false) pode falhar sem derrubar o run nem os outros destinos.
+    continue-on-error: ${{ !matrix.target.required }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.prepare.outputs.targets) }}
+    # `permissions` não aceita expressão por destino: todo job recebe os dois escopos, e o
+    # token OIDC só é pedido quando o destino é cloudsmith-oidc.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - name: Checkout da action e dos scripts
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          repository: finaya/actions-workflows
+          ref: ${{ inputs.workflow-ref }}
+          path: .actions-workflows
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Baixa os pacotes (os mesmos .tgz para todos os destinos)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/publish-tarballs
+      - name: Confere as variáveis do destino
+        env:
+          UNRESOLVED: ${{ join(matrix.target.unresolved, ', ') }}
+        run: |
+          [ -z "$UNRESOLVED" ] || { echo "::error::variável sem valor no repo ou na org: $UNRESOLVED"; exit 1; }
+      - name: Autentica no destino
+        uses: ./.actions-workflows/.github/actions/registry-auth
+        with:
+          mode: publish
+          auth: ${{ matrix.target.auth.type }}
+          registry-url: ${{ matrix.target.url }}
+          scope: ''
+          token: ${{ matrix.target.auth.type == 'github-token' && github.token || matrix.target.auth.type == 'token-secret' && secrets[matrix.target.auth.secret] || '' }}
+          cloudsmith-org: ${{ vars.CLOUDSMITH_ORG }}
+          cloudsmith-service-slug-publish: ${{ vars.CLOUDSMITH_SERVICE_SLUG_PUBLISH }}
+      - name: Publica
+        id: publish
+        env:
+          TARGET_NAME: ${{ matrix.target.name }}
+          TARGET_URL: ${{ matrix.target.url }}
+          TARBALL_DIR: ${{ runner.temp }}/publish-tarballs
+          DIST_TAG: ${{ inputs.dist-tag }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: bash .actions-workflows/.github/scripts/publish-targets/publish-npm.sh
+      - name: Resumo do destino
+        if: always()
+        env:
+          TARGET_NAME: ${{ matrix.target.name }}
+          TARGET_URL: ${{ matrix.target.url }}
+          REQUIRED: ${{ matrix.target.required && 'obrigatório' || 'opcional' }}
+          STATUS: ${{ job.status }}
+          COUNTS: ${{ steps.publish.outputs.counts || 'não chegou a publicar' }}
+          DRY_RUN: ${{ inputs.dry-run && ' (dry-run)' || '' }}
+        run: |
+          echo "- **$TARGET_NAME** ($REQUIRED) em \`$TARGET_URL\`: **$STATUS**$DRY_RUN. $COUNTS." >> "$GITHUB_STEP_SUMMARY"
+
+  result:
+    name: Resultado da publicação
+    needs: [prepare, publish]
+    if: always()
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions: {}
+    steps:
+      # needs.publish.result só vira failure se um destino obrigatório falhou:
+      # os opcionais rodam com continue-on-error.
+      - name: Falha só se um destino obrigatório falhou
+        env:
+          PREPARE: ${{ needs.prepare.result }}
+          PUBLISH: ${{ needs.publish.result }}
+        run: |
+          echo "Leitura dos destinos: $PREPARE. Destinos obrigatórios: $PUBLISH. O resultado de cada destino está no resumo do job dele." >> "$GITHUB_STEP_SUMMARY"
+          [ "$PREPARE" = success ] && [ "$PUBLISH" = success ]
