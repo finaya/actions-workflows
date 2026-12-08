@@ -1,0 +1,74 @@
+name: Registry auth
+description: >-
+  Autentica o npm (e o Yarn 1) num registry de pacotes para publicar ou consumir,
+  sem chave fixa quando o registry aceita OIDC. Tipos: github-token, cloudsmith-oidc, token-secret.
+
+inputs:
+  mode:
+    description: 'publish (escrita, usado só no release) ou consume (somente leitura, usado em install/CI).'
+    required: false
+    default: consume
+  auth:
+    description: 'Tipo de autenticação do destino: github-token | cloudsmith-oidc | token-secret.'
+    required: true
+  registry-url:
+    description: 'URL npm do registry, ex.: https://npm.pkg.github.com ou https://npm.cloudsmith.io/<org>/<repo>/.'
+    required: true
+  scope:
+    description: 'Escopo npm que passa a apontar para o registry. Vazio = não mapeia escopo (só grava o token).'
+    required: false
+    default: '@finaya'
+  token:
+    description: 'Token para github-token (github.token) e token-secret (o secret). Não é usado em cloudsmith-oidc.'
+    required: false
+    default: ''
+  cloudsmith-org:
+    description: 'Workspace do Cloudsmith (vars.CLOUDSMITH_ORG). Só para cloudsmith-oidc.'
+    required: false
+    default: ''
+  cloudsmith-service-slug-publish:
+    description: 'Slug do service account de escrita (vars.CLOUDSMITH_SERVICE_SLUG_PUBLISH). Usado no modo publish.'
+    required: false
+    default: ''
+  cloudsmith-service-slug-consume:
+    description: 'Slug do service account de leitura (vars.CLOUDSMITH_SERVICE_SLUG_CONSUME). Usado no modo consume.'
+    required: false
+    default: ''
+  always-auth:
+    description: 'Grava always-auth=true. Ligue para Yarn 1; o npm 7+ não precisa.'
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Valida os inputs
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        AUTH: ${{ inputs.auth }}
+        REGISTRY_URL: ${{ inputs.registry-url }}
+        CLOUDSMITH_ORG_INPUT: ${{ inputs.cloudsmith-org }}
+        CLOUDSMITH_SLUG_INPUT: ${{ inputs.mode == 'publish' && inputs.cloudsmith-service-slug-publish || inputs.cloudsmith-service-slug-consume }}
+      run: bash "$GITHUB_ACTION_PATH/registry-auth.sh" validate
+
+    # O job chamador precisa de `permissions: id-token: write`.
+    # O token do Cloudsmith vale por pouco tempo e sai mascarado em CLOUDSMITH_API_KEY.
+    - name: Troca o OIDC do GitHub por um token do Cloudsmith
+      if: inputs.auth == 'cloudsmith-oidc'
+      uses: cloudsmith-io/cloudsmith-cli-action@3efe6b9471642fbe111d3dd158894310b3457e56 # v3.4.1
+      with:
+        oidc-namespace: ${{ inputs.cloudsmith-org }}
+        oidc-service-slug: ${{ inputs.mode == 'publish' && inputs.cloudsmith-service-slug-publish || inputs.cloudsmith-service-slug-consume }}
+        export-auth-token: 'true'
+
+    - name: Grava o .npmrc do job
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        AUTH: ${{ inputs.auth }}
+        REGISTRY_URL: ${{ inputs.registry-url }}
+        SCOPE: ${{ inputs.scope }}
+        TOKEN_INPUT: ${{ inputs.token }}
+        ALWAYS_AUTH: ${{ inputs.always-auth }}
+      run: bash "$GITHUB_ACTION_PATH/registry-auth.sh" write
